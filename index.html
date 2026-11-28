@@ -448,7 +448,7 @@ function connect(){
     brokerIdx = 0;
     setStatus("ok", "码池在线 · " + b.name);
     client.subscribe(TOPIC, {qos: 1});
-    $("stamp").textContent = "已连接 " + b.name + "，等待码池数据…";
+    if (!feed.t && !state.t) $("stamp").textContent = "已连接 " + b.name + "，等待码池数据…";
   });
   client.on("message", function(topic, payload, pkt){
     if (topic !== TOPIC) return;
