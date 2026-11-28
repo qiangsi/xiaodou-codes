@@ -96,6 +96,21 @@
   .row.dim .code{opacity:.45;text-decoration:line-through}
   .row.dim .meta{opacity:.7}
   .rowActs{display:flex;gap:6px;align-items:center}
+  .srcbadge{display:inline-flex;align-items:center;font-size:10.5px;font-weight:800;padding:2px 8px;border-radius:999px;background:#eef4ff;color:#2563eb;text-decoration:none;letter-spacing:.3px}
+  .srcbadge:hover{filter:brightness(.96)}
+  .srcbadge.b-weibo{background:#ffecec;color:#d43a2f}
+  .srcbadge.b-xhs{background:#fff0f2;color:#e0294a}
+  .srcbadge.b-tieba{background:#e8f3ff;color:#1f6fd6}
+  .srcbadge.b-douban{background:#eaf7ee;color:#2e9e5b}
+  .srcbadge.b-v2ex{background:#f0ecfb;color:#6b46c1}
+  .srcbadge.b-linuxdo{background:#eef7fb;color:#0d7ea8}
+  .srcbadge.b-web{background:#f1f5f9;color:#475569}
+  .srcbadge.b-manual{background:#fef9ec;color:#a16207}
+  .srcbadge.b-share{background:#ecfdf5;color:#059669}
+  .chips{display:flex;gap:6px;flex-wrap:wrap;padding:2px 0 10px}
+  .chips button{border:1.5px solid #dbe4f0;background:#fff;color:#5b6b83;font-size:12px;font-weight:700;padding:5px 11px;border-radius:999px;cursor:pointer}
+  .chips button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+  .chips button .n{font-size:10.5px;opacity:.75;margin-left:3px}
   .vote{background:#fff;border:1.5px solid #dbe4f0;border-radius:9px;padding:6px 9px;font-size:12px;font-weight:700;color:#334155;cursor:pointer}
   .vote:hover{border-color:#9db8dc}
   .vote.on-ok{border-color:var(--green);color:var(--green);background:#f0fdf4}
@@ -166,7 +181,7 @@
   <section class="stage">
     <div class="card">
       <div class="cardTop">
-        <span>邀请码由网友主动分享，时效 60 分钟</span>
+        <span>码源：微博 · 小红书 · 贴吧 · 豆瓣 · V2EX · LINUX DO · 网友分享</span>
         <button class="sync" id="syncBtn" type="button">↻ 重新同步</button>
       </div>
 
@@ -217,6 +232,8 @@
           <p>在「分享邀请码」里贴入 6 位邀请码即可，可选署名你的 X 账号。重复的码不会被收录。</p>
           <h3><span class="k">反馈</span>帮大家避坑</h3>
           <p>领到码后可以点「能用」或「用不了」，反馈多的码会置灰提示，避免大家白跑。</p>
+          <h3><span class="k">来源</span>全网多源抓取</h3>
+          <p>定时爬虫每 5 分钟扫一轮公开渠道：V2EX、必应收录的微博 / 小红书 / 贴吧 / 豆瓣 / LINUX DO 公开帖，外加网友实时分享。每个码都标注来源平台，能点原帖的就给原帖链接。微博、微信等需登录的渠道抓不到的部分，欢迎看到就手动分享进来。</p>
           <h3><span class="k">说明</span>开放与免责</h3>
           <p>码池经公共 MQTT 实时同步，人人可分享、人人可见。邀请码由社区成员提供，请自行甄别，本站与字节无隶属关系。</p>
         </div>
@@ -247,6 +264,10 @@
 "use strict";
 /* ================= 配置 ================= */
 var TOPIC = /(?:\?|&)t=1/.test(location.search) ? "xdcodes-test/v1/pool" : "xdcodes/v1/pool";
+var FEED_PATH = (new URLSearchParams(location.search).get("feed") || "data/codes.json");
+var FEED_FALLBACK = "https://qiangsi.github.io/xiaodou-codes/data/codes.json";
+var SRC_LABELS = { share: "网友分享", weibo: "微博", xhs: "小红书", tieba: "贴吧",
+  douban: "豆瓣", v2ex: "V2EX", linuxdo: "LINUX DO", web: "网页", manual: "快照" };
 var HOUR  = 60*60*1000;
 var MAX_ITEMS = 250;
 var BROKERS = [
@@ -270,6 +291,8 @@ var currentLatest=null;
 
 /* ================= 状态 ================= */
 var state = {v:1, t:0, codes:[]};
+var feed  = {v:1, t:0, codes:[]};   // 爬虫抓取的帖子码（data/codes.json）
+var curSrc = "all";
 var client = null, brokerIdx = 0, connectedOnce = false;
 var votes = {};
 try { votes = JSON.parse(localStorage.getItem(LS_VOTES)||"{}") || {}; } catch(e){ votes = {}; }
@@ -298,6 +321,17 @@ function copyText(t){
 }
 
 /* ================= 状态规范化 ================= */
+function cleanSrc(v){
+  var s = String(v || "");
+  return SRC_LABELS[s] ? s : "";
+}
+function cleanUrl(v){
+  var s = String(v || "").trim();
+  return /^https:\/\/[\w.\-\/%?&=#:]{1,300}$/.test(s) ? s : "";
+}
+function cleanWho(v){
+  return String(v || "").replace(/[<>"'&]/g, "").trim().slice(0, 30);
+}
 function normalizeState(obj){
   if (!obj || typeof obj !== "object" || obj.v !== 1 || !Array.isArray(obj.codes)) return null;
   var now = Date.now();
@@ -317,10 +351,11 @@ function normalizeState(obj){
     if (!/^[A-Za-z0-9_]{1,15}$/.test(x)) x = "";
     var ok  = Math.max(0, Math.min(999, Number(it.ok)  | 0));
     var bad = Math.max(0, Math.min(999, Number(it.bad) | 0));
-    if (seen[c] === undefined) { seen[c] = arr.length; arr.push({c:c, at:at, rv:rv, eff:eff, x:x, ok:ok, bad:bad}); }
+    var meta = { src: cleanSrc(it.src) || "share", su: cleanUrl(it.su), who: cleanWho(it.who) };
+    if (seen[c] === undefined) { seen[c] = arr.length; arr.push({c:c, at:at, rv:rv, eff:eff, x:x, ok:ok, bad:bad, src:meta.src, su:meta.su, who:meta.who}); }
     else {
       var p = arr[seen[c]];
-      if (eff >= p.eff) arr[seen[c]] = {c:c, at:at, rv:rv, eff:eff, x:x, ok:ok, bad:bad};
+      if (eff >= p.eff) arr[seen[c]] = {c:c, at:at, rv:rv, eff:eff, x:x, ok:ok, bad:bad, src:meta.src, su:meta.su, who:meta.who};
     }
   }
   arr.sort(function(a,b){ return a.eff - b.eff; });
@@ -344,6 +379,44 @@ function publishState(next){
   } else {
     toast("尚未连上码池，稍后自动重试");
   }
+}
+
+/* ================= 爬虫 feed（data/codes.json） ================= */
+function normalizeFeed(obj){
+  if (!obj || typeof obj !== "object" || obj.v !== 1 || !Array.isArray(obj.codes)) return null;
+  var now = Date.now(), arr = [];
+  for (var i = 0; i < obj.codes.length; i++) {
+    var it = obj.codes[i];
+    if (!it || typeof it !== "object") continue;
+    var c = String(it.c || "").toUpperCase();
+    if (!/^[A-Z0-9]{6}$/.test(c)) continue;
+    var at = Number(it.at);
+    if (!isFinite(at) || at <= 0 || at > now + 86400e3) continue;
+    var rv = Number(it.rv);
+    if (!isFinite(rv) || rv <= 0) rv = at;
+    arr.push({c:c, at:at, rv:rv, eff:Math.min(at, rv), x:"",
+              ok:0, bad:0, src:cleanSrc(it.src) || "web", su:cleanUrl(it.su), who:cleanWho(it.who)});
+  }
+  return {v:1, t: Number(obj.t) || now, codes: arr};
+}
+function applyFeed(obj){
+  var n = normalizeFeed(obj);
+  if (!n) return;
+  feed = n;
+  render();
+}
+function fetchFeed(){
+  var bust = "?v=" + Date.now();
+  fetch(FEED_PATH + bust, {cache: "no-store"})
+    .then(function(r){ if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(applyFeed)
+    .catch(function(){
+      if (FEED_PATH !== FEED_FALLBACK) {
+        fetch(FEED_FALLBACK + bust, {cache: "no-store"})
+          .then(function(r){ return r.json(); }).then(applyFeed)
+          .catch(function(){});
+      }
+    });
 }
 
 /* ================= MQTT 连接（容灾轮询） ================= */
@@ -400,39 +473,60 @@ function nextBroker(){
   if (brokerIdx > 6) { brokerIdx = 0; setStatus("bad", "连接失败，稍后重试"); setTimeout(connect, 8000); }
   else connect();
 }
-$("syncBtn").addEventListener("click", function(){ brokerIdx = 0; connect(); toast("正在重新同步码池…"); });
+$("syncBtn").addEventListener("click", function(){ brokerIdx = 0; connect(); fetchFeed(); toast("正在重新同步码池…"); });
 
 /* ================= 渲染 ================= */
+function allEntries(){
+  var map = {};
+  for (var i = 0; i < feed.codes.length; i++) { var e = feed.codes[i]; map[e.c] = e; }
+  for (var j = 0; j < state.codes.length; j++) { var p = state.codes[j]; map[p.c] = p; } // 网友码池优先（带投票）
+  var arr = [];
+  for (var k in map) if (Object.prototype.hasOwnProperty.call(map, k)) arr.push(map[k]);
+  return arr;
+}
 function freshCodes(){
   var now = Date.now(), out = [];
-  for (var i = 0; i < state.codes.length; i++) {
-    var c = state.codes[i];
-    if (now - c.eff < HOUR) out.push(c);
+  var arr = allEntries();
+  for (var i = 0; i < arr.length; i++) {
+    if (now - arr[i].eff < HOUR) out.push(arr[i]);
   }
   out.sort(function(a,b){ return b.eff - a.eff; });
   return out;
 }
+function srcBadge(it){
+  var label = SRC_LABELS[it.src] || "网页";
+  if (it.su) return '<a class="srcbadge b-' + esc(it.src) + '" href="' + esc(it.su) + '" target="_blank" rel="noopener noreferrer" title="查看原帖">' + esc(label) + "</a>";
+  return '<span class="srcbadge b-' + esc(it.src) + '">' + esc(label) + "</span>";
+}
+function sharerHtml(it){
+  if (it.who) return "来自 " + esc(it.who);
+  return it.x ? ('来自 <a href="https://x.com/' + encodeURIComponent(it.x) + '" target="_blank" rel="noopener noreferrer">@' + esc(it.x) + "</a>") : "来自热心网友";
+}
 function render(){
   var now = Date.now();
-  var list = freshCodes();
+  var all = freshCodes();
+  var list = (curSrc === "all") ? all : all.filter(function(it){ return it.src === curSrc; });
   // 计数
-  mActive.textContent = list.length;
+  mActive.textContent = all.length;
   var okSum = 0, badSum = 0, names = {};
   for (var i = 0; i < state.codes.length; i++) {
     okSum += state.codes[i].ok; badSum += state.codes[i].bad;
     if (state.codes[i].x) names[state.codes[i].x] = 1;
   }
   mOk.textContent = okSum; mBad.textContent = badSum; mSharers.textContent = Object.keys(names).length;
-  if (state.t) stampEl.textContent = "数据更新时间：" + new Date(state.t).toLocaleString("zh-CN", {hour12:false});
-  // 最新码
-  var top = list[0] || null;
+  var stampParts = [];
+  if (feed.t) stampParts.push("全网抓取时间：" + new Date(feed.t).toLocaleString("zh-CN", {hour12:false}));
+  if (state.t) stampParts.push("码池更新时间：" + new Date(state.t).toLocaleString("zh-CN", {hour12:false}));
+  if (stampParts.length) stampEl.textContent = stampParts.join(" · ");
+  // 最新码（不受来源筛选影响）
+  var top = all[0] || null;
   currentLatest = top;
   if (top) {
     latestLabel.textContent = "最新分享的邀请码";
     var tilesHtml = "";
     for (var j = 0; j < top.c.length; j++) tilesHtml += "<b>" + esc(top.c[j]) + "</b>";
     latestTiles.innerHTML = tilesHtml;
-    latestMeta.innerHTML = sharerHtml(top) + " · <span data-eff=\"" + top.eff + "\">" + fmtAge(now - top.eff) + "分享 · " + fmtLeft(HOUR - (now - top.eff)) + "</span>";
+    latestMeta.innerHTML = srcBadge(top) + " " + sharerHtml(top) + " · <span data-eff=\"" + top.eff + "\">" + fmtAge(now - top.eff) + "分享 · " + fmtLeft(HOUR - (now - top.eff)) + "</span>";
     copyLatest.disabled = false;
     latestBox.style.opacity = "1";
   } else {
@@ -441,14 +535,25 @@ function render(){
     latestMeta.textContent = "最近 1 小时还没有新码，快来分享第一个！";
     copyLatest.disabled = true;
   }
+  // 来源筛选 chips（只显示当前 1 小时内有的来源）
+  var present = {}, order = ["share", "weibo", "xhs", "tieba", "douban", "v2ex", "linuxdo", "web", "manual"];
+  for (var a = 0; a < all.length; a++) present[all[a].src] = (present[all[a].src] || 0) + 1;
+  var chipsHtml = '<button type="button" data-src="all" class="' + (curSrc === "all" ? "on" : "") + '">全部<span class="n">' + all.length + "</span></button>";
+  for (var b = 0; b < order.length; b++) {
+    var s = order[b];
+    if (!present[s]) continue;
+    chipsHtml += '<button type="button" data-src="' + s + '" class="' + (curSrc === s ? "on" : "") + '">' + esc(SRC_LABELS[s]) + '<span class="n">' + present[s] + "</span></button>";
+  }
   // 列表
   if (!list.length) {
-    codeList.innerHTML = '<div class="empty"><div class="big">🫘</div><p>最近 1 小时内还没有分享的邀请码<br>监测持续进行中，欢迎抢首条！</p><button class="btn btn-primary" type="button" id="goShare">去分享一个码</button></div>';
+    var emptyMsg = curSrc === "all" ? "最近 1 小时内还没有新码<br>爬虫全网监测中，也欢迎抢首条！" : ("最近 1 小时内还没有「" + (SRC_LABELS[curSrc] || curSrc) + "」来源的码");
+    codeList.innerHTML = '<div class="chips">' + chipsHtml + '</div><div class="empty"><div class="big">🫘</div><p>' + emptyMsg + '</p>' + (curSrc === "all" ? '<button class="btn btn-primary" type="button" id="goShare">去分享一个码</button>' : "") + "</div>";
     var gs = $("goShare");
     if (gs) gs.addEventListener("click", function(){ switchTab("share"); fCode.focus(); });
+    bindChips();
     return;
   }
-  var html = "";
+  var html = '<div class="chips">' + chipsHtml + "</div>";
   for (var k = 0; k < list.length; k++) {
     var it = list[k];
     var left = HOUR - (now - it.eff);
@@ -456,17 +561,21 @@ function render(){
     var voted = votes[it.c] || "";
     html += '<div class="row' + dim + '" data-c="' + it.c + '">' +
       '<span class="code" data-copy="' + it.c + '" title="点击复制">' + esc(it.c) + "</span>" +
-      '<div class="meta"><span>' + fmtAge(now - it.eff) + '分享 · <span data-left="' + left + '">' + fmtLeft(left) + "</span></span>" +
-      '<span class="who">' + sharerHtml(it) + "</span></div>" +
+      '<div class="meta"><span>' + fmtAge(now - it.eff) + '发布 · <span data-left="' + left + '">' + fmtLeft(left) + "</span></span>" +
+      '<span class="who">' + srcBadge(it) + " " + sharerHtml(it) + "</span></div>" +
       '<div class="rowActs">' +
       '<button class="vote v-ok' + (voted === "ok" ? " on-ok" : "") + '" data-v="ok" data-c="' + it.c + '"' + (voted ? " disabled" : "") + ' type="button">👍 能用 ' + (it.ok || "") + "</button>" +
       '<button class="vote v-bad' + (voted === "bad" ? " on-bad" : "") + '" data-v="bad" data-c="' + it.c + '"' + (voted ? " disabled" : "") + ' type="button">👎 失效 ' + (it.bad || "") + "</button>" +
       "</div></div>";
   }
   codeList.innerHTML = html;
+  bindChips();
 }
-function sharerHtml(it){
-  return it.x ? ('来自 <a href="https://x.com/' + encodeURIComponent(it.x) + '" target="_blank" rel="noopener noreferrer">@' + esc(it.x) + "</a>") : "来自热心网友";
+function bindChips(){
+  var btns = codeList.querySelectorAll(".chips button");
+  for (var i = 0; i < btns.length; i++) {
+    btns[i].addEventListener("click", function(){ curSrc = this.getAttribute("data-src") || "all"; render(); });
+  }
 }
 
 /* ================= 倒计时（只改时间文字，过期重绘） ================= */
@@ -521,6 +630,17 @@ codeList.addEventListener("click", function(e){
 function voteCode(c, kind){
   var found = null;
   for (var i = 0; i < state.codes.length; i++) if (state.codes[i].c === c) { found = state.codes[i]; break; }
+  if (!found) {
+    // 爬虫抓到的码不在码池里：先并入码池（保留来源信息），再记投票
+    for (var j = 0; j < feed.codes.length; j++) {
+      if (feed.codes[j].c === c) {
+        var f = feed.codes[j];
+        found = {c:f.c, at:f.at, rv:f.rv, eff:f.eff, x:f.x || "", ok:0, bad:0, src:f.src || "web", su:f.su || "", who:f.who || ""};
+        state.codes.push(found);
+        break;
+      }
+    }
+  }
   if (!found) { toast("该码已过期下架"); return; }
   if (votes[c]) return;
   votes[c] = kind;
@@ -553,7 +673,7 @@ form.addEventListener("submit", function(ev){
     if (state.codes[i].c === c) { toast(c + " 已经在码池里了"); return; }
   }
   var now = Date.now();
-  var entry = {c: c, at: now, rv: now, x: x, ok: 0, bad: 0};
+  var entry = {c: c, at: now, rv: now, x: x, ok: 0, bad: 0, src: "share", su: "", who: ""};
   state.codes.push(entry);
   state.codes.sort(function(a,b){ return a.eff - b.eff; });
   if (state.codes.length > MAX_ITEMS) state.codes = state.codes.slice(-MAX_ITEMS);
@@ -565,6 +685,8 @@ form.addEventListener("submit", function(ev){
 
 /* ================= 启动 ================= */
 render();
+fetchFeed();
+setInterval(fetchFeed, 120000);
 connect();
 })();
 </script>
